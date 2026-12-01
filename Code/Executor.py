@@ -54,9 +54,11 @@ if (P.Directory / 'Clean Data' / 'Cust_Segments.pkl').exists():
     CI = civ.Customer_IV(P)
     CI.Table_E1()       # customers' greening -> supplier (paper Table 2)
     CI.Table_E3()       # suppliers' greening -> customer, nine columns
-    CI.Timing()         # both directions at horizons 0-20
-    CI.Robustness_Lambda()   # appendix: shrinkage parameter (Robust_Lambda.tex)
+    CI.Timing()         # both directions at horizons 0-20, 2SLS with shock-level bands (background since Dec 2026)
+    CI.Timing_PPML()    # Figure A.1: Table 2's Poisson columns at horizons 0-20, no control for the other direction (timing_ppml.pdf)
+    CI.Robustness_Lambda()   # appendix: shrinkage parameter (Robust_Lambda.tex); the baseline lambda is the moment value (KAPPA_RULE)
     CI.Robustness_Other()    # appendix: other choices, GMM, leave-one-sector-out (Robust_Other.tex)
+    CI.Robustness_Shifts()   # appendix: class shifts from governments / non-profits / universities / individuals / foreign applicants (Robust_Shifts.tex); needs AHL_RAW or Raw Data/ on first run
     CT = ctb.Customer_Tables(P)
     CT.Tables()         # tables, macros and Figure E1 for the draft
     CT.Check_Reproduction()   # compare with the reference run of the draft's authors (Specifications/Customer_IV/reference)
@@ -135,6 +137,33 @@ def make_specs(tag, share, extra_offsets=()):
         add('m12dsplc', f'M1 + M2 + M3, placebo {plc_lab}, net', rhs=plc, direct_s=True, panel='J', **m12)
         add('m12drop68',   'M1 + M2, motor vehicles not estimated, net', drop_sectors=(68,), panel='J', **m12)
         add('m12dsdrop68', 'M1 + M2 + M3, motor vehicles not estimated, net', drop_sectors=(68,), direct_s=True, panel='J', **m12)
+        # K: Table 1 (David, Nov 24, 2026): direct, Leontief, direct + sum of weights, each without and with sector effects
+        ud = dict(direction='updown', panel='K')
+        add('dswsumud',     'Direct IO coefficients + sum of weights, up/down', direct_s=True, controls=['W_w'], **ud)
+        add('dsudnofe',     'Direct IO coefficients, up/down, no sector effects', direct_s=True, entity_fe=False, **ud)
+        add('updownnofe',   'Separate up/down (Leontief), no sector effects', entity_fe=False, **ud)
+        add('dswsumudnofe', 'Direct IO coefficients + sum of weights, up/down, no sector effects', direct_s=True, controls=['W_w'], entity_fe=False, **ud)
+        # L: Table A.4, one change at a time from the direct specification (Table 1, column 4)
+        ud = dict(direction='updown', direct_s=True, panel='L')
+        add('dsfixwud',   'Direct, fixed first-bin weights, up/down', fixed_w=True, **ud)
+        add('dsnormud',   'Direct, normalised weights, up/down', normalise=True, **ud)
+        add('dsnoshrud',  'Direct, no kappa shrinkage, up/down', shrink=False, **ud)
+        add('dsoffallud', 'Direct, offset: all patents, up/down', offset=f'pat_{suf}', **ud)
+        add('dsmtrendud', 'Direct, network-mass x period controls, up/down', mass_trend=True, **ud)
+        add('dsm1ud',     'Direct, partners without patents at the aggregate share (M1), up/down', fill_missing=True, **ud)
+        add('dsm2ud',     'Direct, outcome bins up to 2017 (M2), up/down', max_period=2017, **ud)
+        add('dsplcud',    f'Direct, placebo: {plc_lab}, up/down', rhs=plc, **ud)
+    return specs
+
+
+def make_lag_specs(tag='b11'):
+    "Table 1's columns with sector effects, with the network regressors lagged ten (two bins) or fifteen (three bins) years."
+    specs = []
+    for l in (2, 3):
+        for name, label, kw in [('dsud', 'Direct IO coefficients', dict(direct_s=True)), ('updown', 'Leontief', {}),
+                                ('dswsumud', 'Direct IO coefficients + sum of weights', dict(direct_s=True, controls=['W_w']))]:
+            specs.append(dict(id=f'{tag}_pat_{name}L{l}', short=f'{name}L{l}', measure='pat', share='G', panel='A', direction='updown',
+                              lag=l, label=f'{label}, up/down, lag {5 * l} years', **kw))
     return specs
 
 
@@ -197,8 +226,13 @@ P.UDG_Run('batch1_D', make_specs('b1', 'D', extra_offsets=[('offcd', 'clim_pat')
 P.UDG_Run('batch10_annual', [dict(id='b10_pat_annualdsud', short='annualdsud', measure='pat', share='G', panel='A',
                                   label='Annual outcome, direct IO coefficients (M3), up/down', annual=True, direct_s=True, direction='updown')],
           BLS_year_start, Year_end)
-P.UpDown_Table(P.Directory / 'Results' / 'Tables' / 'Reduced_Form_UpDown.tex')
-P.UpDown_Robust(P.Directory / 'Results' / 'Tables' / 'Reduced_Form_Robust.tex')   # appendix: reduced-form robustness   # main-text table: upstream and downstream, bins and annual
+P.UpDown_Table(P.Directory / 'Results' / 'Tables' / 'Reduced_Form_UpDown.tex')   # main-text Table 1: direct / Leontief / direct + sum of weights, without and with sector effects
+P.UpDown_Robust(P.Directory / 'Results' / 'Tables' / 'Reduced_Form_Robust.tex')   # appendix: one change at a time from the direct specification
+# Batch 11: Table 1's sector-effect columns with ten- and fifteen-year lags (appendix)
+P.UDG_Run('batch11_lags', make_lag_specs(), BLS_year_start, Year_end)
+P.UpDown_Lags(P.Directory / 'Results' / 'Tables' / 'Reduced_Form_Lags.tex')
+# Appendix: emissions intensity and clean patenting on partners' emissions intensity and clean share (two windows, no sector effects)
+P.Emissions_Table(P.Directory / 'Results' / 'Tables' / 'Emissions_Network.tex', BLS_year_start, Year_end)
 
 
 # Batch 5: asinh(clean patents) on network asinh(clean patents)

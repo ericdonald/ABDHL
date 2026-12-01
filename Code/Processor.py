@@ -870,52 +870,73 @@ class Processor:
 
     def UpDown_Table(self, path):
         """""
-        Reduced form for the main text: upstream and downstream network coefficients (clean patent counts, share G, PPML with the
-        offset of non-clean patents, sector and period effects, standard errors clustered by sector) with five-year bins or annual
-        outcomes, and Leontief-inverse or direct input-output weights. Reads the registry (Batch 0).
+        Reduced form for the main text (Table 1): upstream and downstream network coefficients (clean patent counts, share G, PPML with
+        the offset of non-clean patents, period effects, standard errors clustered by sector). Columns (1)-(3) without sector effects,
+        (4)-(6) with: direct input-output coefficients, Leontief inverse, direct coefficients with the sums of the sector's upstream and
+        downstream weights as controls. Coefficients are log points per within-standard-deviation of the regressor (sector and period
+        means removed, in every column). Reads the registry (Batch 0).
 
         Output: Results/Tables/Reduced_Form_UpDown.tex, Reduced_Form_macros.tex
         """""
         reg = pd.read_csv(self.Directory / 'Specifications' / 'registry.csv').set_index('spec_id')
-        cols = [('b0_pat_updown', 'Leontief', 'No', 'No'), ('b0_pat_dsud', 'Direct', 'No', 'No'),
-                ('b0_pat_wsumud', 'Leontief', 'Yes', 'No'), ('b0_pat_fixwud', 'Leontief', 'No', 'Yes')]
+        cols = [('b0_pat_dsudnofe', 'Direct', 'No', 'No'), ('b0_pat_updownnofe', 'Leontief', 'No', 'No'), ('b0_pat_dswsumudnofe', 'Direct', 'Yes', 'No'),
+                ('b0_pat_dsud', 'Direct', 'No', 'Yes'), ('b0_pat_updown', 'Leontief', 'No', 'Yes'), ('b0_pat_dswsumud', 'Direct', 'Yes', 'Yes')]
         cell = lambda i, k, f: reg.loc[i, f'{f}_{k}'] * (reg.loc[i, f'sd_{k}'] if f in ('coef', 'se') else 1.0)   # log points per within-SD of the regressor
         ids = [c[0] for c in cols]
-        L = [r'\begin{tabular}{lcccc}', r'\toprule', r' & (1) & (2) & (3) & (4) \\',
-             'Input--output weights & ' + ' & '.join(c[1] for c in cols) + r' \\',
-             'Control: sum of weights & ' + ' & '.join(c[2] for c in cols) + r' \\',
-             'Weights fixed at first bin & ' + ' & '.join(c[3] for c in cols) + r' \\', r'\midrule']
+        for i, c in zip(ids, cols):                                   # the columns are what their labels say
+            r = reg.loc[i]
+            assert bool(r.direct_s) == (c[1] == 'Direct') and (r.controls == 'W_w') == (c[2] == 'Yes') and ('sector' in str(r.fe)) == (c[3] == 'Yes'), i
+            assert 'period' in str(r.fe) and int(r.lag_bins) == 1 and r.direction == 'updown', i
+        L = [r'\begin{tabular}{lcccccc}', r'\toprule',
+             r' & \multicolumn{3}{c}{Without sector effects} & \multicolumn{3}{c}{With sector effects} \\',
+             r'\cmidrule(lr){2-4}\cmidrule(lr){5-7}',
+             r' & (1) & (2) & (3) & (4) & (5) & (6) \\', r'\midrule']
         for k, lab in [('up', 'Upstream (suppliers)'), ('down', 'Downstream (customers)')]:
             L.append(lab + ' & ' + ' & '.join(f"{cell(i, k, 'coef'):.3f}{gpf.get_stars(cell(i, k, 'p'))}" for i in ids) + r' \\')
             L.append(' & ' + ' & '.join(f"({cell(i, k, 'se'):.3f})" for i in ids) + r' \\')
-        L += [r'\midrule', 'Observations & ' + ' & '.join(f"{int(reg.loc[i, 'N']):,}" for i in ids) + r' \\',
+        L += [r'\midrule',
+              'Input--output weights & ' + ' & '.join(c[1] for c in cols) + r' \\',
+              'Control: sum of weights & ' + ' & '.join(c[2] for c in cols) + r' \\',
+              'Sector effects & ' + ' & '.join(c[3] for c in cols) + r' \\',
+              'Period effects & ' + ' & '.join('Yes' for c in cols) + r' \\',
+              'Observations & ' + ' & '.join(f"{int(reg.loc[i, 'N']):,}" for i in ids) + r' \\',
               'Sectors & ' + ' & '.join(f"{int(reg.loc[i, 'n_sectors'])}" for i in ids) + r' \\', r'\bottomrule', r'\end{tabular}']
         Path(path).write_text('\n'.join(L) + '\n')
         mac = {}
+        # BinsL/BinsD/BinsW/BinsF/AnnL/AnnD keep the names (and specifications) the Nov 18 text uses; the others are the new columns
         for i, nm in [('b0_pat_updown', 'BinsL'), ('b0_pat_dsud', 'BinsD'), ('b0_pat_wsumud', 'BinsW'), ('b0_pat_fixwud', 'BinsF'),
-                      ('b0_pat_annualud', 'AnnL'), ('b10_pat_annualdsud', 'AnnD')]:
+                      ('b0_pat_annualud', 'AnnL'), ('b10_pat_annualdsud', 'AnnD'), ('b0_pat_dswsumud', 'BinsDW'),
+                      ('b0_pat_dsudnofe', 'NoFED'), ('b0_pat_updownnofe', 'NoFEL'), ('b0_pat_dswsumudnofe', 'NoFEDW'), ('b0_pat_dsfixwud', 'BinsDF')]:
             for k, kk in [('up', 'Up'), ('down', 'Down')]:
                 mac[f'rf{nm}{kk}'] = f"{cell(i, k, 'coef'):.3f}"; mac[f'rf{nm}{kk}P'] = f"{cell(i, k, 'p'):.3f}"
+        fe = ids[3:]                                                  # ranges over the columns with sector effects, for the text
+        for k, kk in [('up', 'Up'), ('down', 'Down')]:
+            v = [cell(i, k, 'coef') for i in fe]
+            mac[f'rfFE{kk}Min'], mac[f'rfFE{kk}Max'] = f'{min(v):.3f}', f'{max(v):.3f}'
+            mac[f'rfFE{kk}PctMin'], mac[f'rfFE{kk}PctMax'] = f'{100 * (np.exp(min(v)) - 1):.0f}', f'{100 * (np.exp(max(v)) - 1):.0f}'
         Path(path).with_name('Reduced_Form_macros.tex').write_text('% Generated by Processor.UpDown_Table. Do not edit by hand.\n' + ''.join(f'\\newcommand{{\\{k}}}{{{v}}}\n' for k, v in mac.items()))
 
 
     def UpDown_Robust(self, path):
         """""
-        Appendix table: upstream and downstream coefficients (clean patent counts, share G, PPML) under alternative constructions, including the
-        annual specifications; the specifications that are columns of Table 1 are marked. Reads the registry (Batch 0, 10).
+        Appendix table (Table A.4): upstream and downstream coefficients (clean patent counts, share G, PPML, sector and period effects)
+        when one feature of the direct-coefficient specification (Table 1, column 4) is changed at a time. Reads the registry (Batches 0, 10).
 
         Output: Results/Tables/Reduced_Form_Robust.tex
         """""
         reg = pd.read_csv(self.Directory / 'Specifications' / 'registry.csv').set_index('spec_id')
-        rows = [('Leontief weights [Table 1, column 1]', 'b0_pat_updown'),
-                ('Direct weights [Table 1, column 2]', 'b0_pat_dsud'),
-                ('Control: sum of weights [Table 1, column 3]', 'b0_pat_wsumud'),
-                ('Fixed first-bin weights [Table 1, column 4]', 'b0_pat_fixwud'),
-                ('Normalized weights', 'b0_pat_normud'), ('No shrinkage of shares', 'b0_pat_noshrud'),
-                ('Offset: all patents', 'b0_pat_offallud'), ('Network-mass $\\times$ period controls', 'b0_pat_mtrendud'),
-                ('Partners without patents at the aggregate share', 'b0_pat_m1ud'), ('Outcome bins up to 2017', 'b0_pat_m2ud'),
-                ('Annual outcomes, Leontief weights', 'b0_pat_annualud'), ('Annual outcomes, direct weights', 'b10_pat_annualdsud'),
-                ('Placebo: dirty share of partners', 'b0_pat_plcud')]
+        rows = [('Direct weights [Table 1, column 4]', 'b0_pat_dsud'),
+                ('Leontief weights [Table 1, column 5]', 'b0_pat_updown'),
+                ('Control: sum of weights [Table 1, column 6]', 'b0_pat_dswsumud'),
+                ('Fixed first-bin weights', 'b0_pat_dsfixwud'),
+                ('Normalized weights', 'b0_pat_dsnormud'), ('No shrinkage of shares', 'b0_pat_dsnoshrud'),
+                ('Offset: all patents', 'b0_pat_dsoffallud'), ('Network-mass $\\times$ period controls', 'b0_pat_dsmtrendud'),
+                ('Partners without patents at the aggregate share', 'b0_pat_dsm1ud'), ('Outcome bins up to 2017', 'b0_pat_dsm2ud'),
+                ('Annual outcomes', 'b10_pat_annualdsud'),
+                ('Placebo: dirty share of partners', 'b0_pat_dsplcud')]
+        for lab, i in rows:                                           # every row but the Leontief one keeps direct weights and sector effects
+            r = reg.loc[i]
+            assert bool(r.direct_s) == ('Leontief' not in lab) and 'sector' in str(r.fe) and r.direction == 'updown', i
         L = [r'\begin{tabular}{lccc}', r'\toprule', r' & Upstream & Downstream & Observations \\', r'\midrule']
         for lab, i in rows:
             r = reg.loc[i]
@@ -925,9 +946,110 @@ class Processor:
         Path(path).write_text('\n'.join(L) + '\n')
 
 
+    def UpDown_Lags(self, path):
+        """""
+        Appendix table: Table 1's columns with sector effects (4)-(6) with the network regressors lagged ten years (two bins) and fifteen
+        years (three bins) instead of five. Reads the registry (Batch 11).
+
+        Output: Results/Tables/Reduced_Form_Lags.tex, Reduced_Form_Lags_macros.tex
+        """""
+        reg = pd.read_csv(self.Directory / 'Specifications' / 'registry.csv').set_index('spec_id')
+        cols = [(f'b11_pat_{s}L{l}', w, c, 5 * l) for l in (2, 3) for s, w, c in [('dsud', 'Direct', 'No'), ('updown', 'Leontief', 'No'), ('dswsumud', 'Direct', 'Yes')]]
+        ids = [c[0] for c in cols]
+        for i, c in zip(ids, cols):
+            r = reg.loc[i]
+            assert bool(r.direct_s) == (c[1] == 'Direct') and (r.controls == 'W_w') == (c[2] == 'Yes') and 'sector' in str(r.fe) and 5 * int(r.lag_bins) == c[3], i
+        cell = lambda i, k, f: reg.loc[i, f'{f}_{k}'] * (reg.loc[i, f'sd_{k}'] if f in ('coef', 'se') else 1.0)
+        L = [r'\begin{tabular}{lcccccc}', r'\toprule',
+             r' & \multicolumn{3}{c}{Ten-year lag} & \multicolumn{3}{c}{Fifteen-year lag} \\', r'\cmidrule(lr){2-4}\cmidrule(lr){5-7}',
+             r' & (1) & (2) & (3) & (4) & (5) & (6) \\', r'\midrule']
+        for k, lab in [('up', 'Upstream (suppliers)'), ('down', 'Downstream (customers)')]:
+            L.append(lab + ' & ' + ' & '.join(f"{cell(i, k, 'coef'):.3f}{gpf.get_stars(cell(i, k, 'p'))}" for i in ids) + r' \\')
+            L.append(' & ' + ' & '.join(f"({cell(i, k, 'se'):.3f})" for i in ids) + r' \\')
+        L += [r'\midrule',
+              'Input--output weights & ' + ' & '.join(c[1] for c in cols) + r' \\',
+              'Control: sum of weights & ' + ' & '.join(c[2] for c in cols) + r' \\',
+              'Observations & ' + ' & '.join(f"{int(reg.loc[i, 'N']):,}" for i in ids) + r' \\',
+              'Sectors & ' + ' & '.join(f"{int(reg.loc[i, 'n_sectors'])}" for i in ids) + r' \\',
+              'Outcome bins & ' + ' & '.join(f"{int(reg.loc[i, 'n_periods'])}" for i in ids) + r' \\', r'\bottomrule', r'\end{tabular}']
+        Path(path).write_text('\n'.join(L) + '\n')
+        mac = {}
+        for i, nm in zip(ids, ['TenD', 'TenL', 'TenDW', 'FifD', 'FifL', 'FifDW']):
+            for k, kk in [('up', 'Up'), ('down', 'Down')]:
+                mac[f'rl{nm}{kk}'] = f"{cell(i, k, 'coef'):.3f}"; mac[f'rl{nm}{kk}P'] = f"{cell(i, k, 'p'):.3f}"
+        Path(path).with_name('Reduced_Form_Lags_macros.tex').write_text('% Generated by Processor.UpDown_Lags. Do not edit by hand.\n' + ''.join(f'\\newcommand{{\\{k}}}{{{v}}}\n' for k, v in mac.items()))
+
+
+    def Emissions_Table(self, path, BLS_year_start, Year_end, bin_len=5):
+        """""
+        Appendix table: emissions intensity and clean patenting on the partners' emissions intensity and clean share, in the conventions of
+        Table 1 (direct input-output coefficients, separate upstream and downstream sums, unnormalised, own sector excluded). Sector x
+        window, the two windows 2012-17 and 2017-22; the partners are measured in the same window. Period effects, no sector effects
+        (two periods), standard errors clustered by sector.
+          (1) OLS: reduction in log emissions intensity over the window on the partners' clean share (shrunk, as in Table 1);
+          (2) OLS: reduction in log emissions intensity on the partners' reductions;
+          (3) PPML: clean patents with the offset of non-clean patents on the partners' reductions.
+        Reductions are winsorised at 5/95 percent within window (UDG_WINS), before the network sums. Coefficients are per standard
+        deviation of the regressor net of window means in the estimation sample: log points of the reduction (1)-(2), log points of
+        clean patents (3).
+
+        Output: Results/Tables/Emissions_Network.tex, Emissions_Network_macros.tex; Specifications/Batches/emissions/emissions_network.csv
+        """""
+        reg_df, _ = self.UDG_Panel(BLS_year_start, Year_end, bin_len, direct_s=True)
+        specs = [(1, 'own_E_em', 'G_pat', 'ols'), (2, 'own_E_em', 'E_em', 'ols'), (3, 'clean_pat_count', 'E_em', 'ppml')]
+        models, rows = [], []
+        for col, y, rk, est in specs:
+            xs = [f'up_{rk}', f'down_{rk}']
+            d = reg_df[reg_df['own_E_em'].notna()] if col == 3 else reg_df          # (3) on the sector-windows of (1)-(2)
+            if est == 'ols':
+                m, n_per = self.UDG_OLS(d, y, xs, entity_fe=False)
+                dd = d.dropna(subset=[y] + xs)
+            else:
+                m, n_per = self.UDG_Fit(d, y, 'pat_count_nc', xs, entity_fe=False)
+                dd = d.dropna(subset=[y, 'pat_count_nc'] + xs)
+                dd = dd[dd['pat_count_nc'] > 0]
+                dd = dd[dd.groupby('BLS_Industry')[y].transform('sum') > 0]
+            assert len(dd) == int(m.nobs), (col, len(dd), m.nobs)
+            sd = (dd[xs] - dd[xs].groupby(dd['period']).transform('mean')).std(ddof=0)
+            models.append((m, sd, n_per))
+            for x in xs:
+                rows.append(dict(column=col, outcome=y, term=x, estimator=est, coef=m.params[x], se=m.bse[x], p=m.pvalues[x], sd=sd[x],
+                                 coef_sd=m.params[x] * sd[x], se_sd=m.bse[x] * sd[x], N=int(m.nobs), n_sectors=m.n_sectors,
+                                 n_periods=n_per, r2=m.rsquared, periods='+'.join(str(int(v)) for v in sorted(dd['period'].unique()))))
+        out = pd.DataFrame(rows)
+        assert set(out.periods) == {'2017+2022'}, out.periods.unique()   # the two windows 2012-17 and 2017-22
+        outdir = self.Directory / 'Specifications' / 'Batches' / 'emissions'
+        outdir.mkdir(parents=True, exist_ok=True)
+        out.to_csv(outdir / 'emissions_network.csv', index=False)
+        g = lambda c, x, f: out[(out.column == c) & (out.term == x)][f].iloc[0]
+        L = [r'\begin{tabular}{lccc}', r'\toprule',
+             r' & \multicolumn{2}{c}{Reduction in emissions intensity} & Clean patents \\', r'\cmidrule(lr){2-3}\cmidrule(lr){4-4}',
+             r' & (1) & (2) & (3) \\', r'\midrule']
+        for rk, lab in [('G_pat', 'clean share'), ('E_em', 'emissions-intensity reduction')]:
+            for dr, dl in [('up', 'Upstream'), ('down', 'Downstream')]:
+                x = f'{dr}_{rk}'
+                cs = [f"{g(c, x, 'coef_sd'):.3f}{gpf.get_stars(g(c, x, 'p'))}" if ((out.column == c) & (out.term == x)).any() else '' for c in (1, 2, 3)]
+                ss = [f"({g(c, x, 'se_sd'):.3f})" if ((out.column == c) & (out.term == x)).any() else '' for c in (1, 2, 3)]
+                L += [f'{dl} {lab} & ' + ' & '.join(cs) + r' \\', ' & ' + ' & '.join(ss) + r' \\']
+        L += [r'\midrule', 'Estimator & OLS & OLS & PPML \\\\',
+              '$R^2$ (pseudo $R^2$ in (3)) & ' + ' & '.join(f'{m.rsquared:.3f}' for m, _, _ in models) + r' \\',
+              'Observations & ' + ' & '.join(f'{int(m.nobs):,}' for m, _, _ in models) + r' \\',
+              'Sectors & ' + ' & '.join(f'{int(m.n_sectors)}' for m, _, _ in models) + r' \\', r'\bottomrule', r'\end{tabular}']
+        Path(path).write_text('\n'.join(L) + '\n')
+        mac = {}
+        for c, x, nm in [(1, 'up_G_pat', 'EmGUp'), (1, 'down_G_pat', 'EmGDown'), (2, 'up_E_em', 'EmEUp'), (2, 'down_E_em', 'EmEDown'),
+                         (3, 'up_E_em', 'GEUp'), (3, 'down_E_em', 'GEDown')]:
+            mac[f'em{nm}'] = f"{g(c, x, 'coef_sd'):.3f}"; mac[f'em{nm}P'] = f"{g(c, x, 'p'):.3f}"
+        mac['emN'] = f"{int(models[0][0].nobs)}"; mac['emSectors'] = f"{int(models[0][0].n_sectors)}"
+        Path(path).with_name('Emissions_Network_macros.tex').write_text('% Generated by Processor.Emissions_Table. Do not edit by hand.\n' + ''.join(f'\\newcommand{{\\{k}}}{{{v}}}\n' for k, v in mac.items()))
+        print(out.round(4).to_string())
+        return out
+
+
     UDG_BASE = dict(share='G',          # G = clean/all patents, D = clean/climate patents
                     measure='pat',      # pat = counts (citation weights were archived 2026-11-18)
                     bin_len=5,
+                    lag=1,              # lag of the network regressors in bins (1 = five years; 2 and 3 = ten and fifteen years)
                     normalise=False,    # partner_avg normalisation of network weights
                     shrink=True,        # kappa shrinkage toward the period mean
                     direction='net',    # net = up + down, updown = separate
@@ -970,7 +1092,7 @@ class Processor:
                 np.where(w_dn > 0, down / np.where(w_dn > 0, w_dn, 1.0), np.nan))
 
 
-    def UDG_Panel(self, BLS_year_start, Year_end, bin_len, normalise=False, shrink=True, ivs=(), annual=False, iv_wins=None, clean='all', fixed_w=False, fill_missing=False, direct_s=False):
+    def UDG_Panel(self, BLS_year_start, Year_end, bin_len, normalise=False, shrink=True, ivs=(), annual=False, iv_wins=None, clean='all', fixed_w=False, fill_missing=False, direct_s=False, lag=1):
         """""
         Regression panel for strategic complementarity: for each (share, measure) in
         {G, D} x {pat} builds the own share, up, down, net network shares, and their lags.
@@ -987,6 +1109,7 @@ class Processor:
         annual: regressors are built from rolling bin_len-year windows ending in every year (so the regressor for
         year y is the window of the bin_len years preceding it, y-bin_len,...,y-1, with the table of year y-1), and the
         outcome and offset are single-year counts.
+        lag: the regressors (columns *_lag) are the network sums lag bins before the outcome bin (lag = 1: five years).
 
         Returns: reg_df, kappas
         """""
@@ -1186,7 +1309,7 @@ class Processor:
         lag_cols = [c for c in net_df.columns if c not in ('BLS_Industry', 'period')]
         lagged = net_df[['BLS_Industry', 'period'] + lag_cols].copy()
         lstep = 1 if annual else bin_len      # annual: the regressor of year y is the window of the five years y-5,...,y-1 (table of year y-1)
-        lagged['period'] = lagged['period'] + lstep
+        lagged['period'] = lagged['period'] + lag * lstep
         lagged = lagged.rename(columns={c: f'{c}_lag' for c in lag_cols})
         reg_df = reg_df.merge(lagged, on=['BLS_Industry', 'period'], how='left')
         z_cols = [c for c in lag_cols if '_Z' in c]
@@ -1408,10 +1531,10 @@ class Processor:
 
         for sp in specs:
             spec = {**self.UDG_BASE, **sp}
-            key = (spec['bin_len'], spec['normalise'], spec['shrink'], spec['annual'], spec['iv_wins'], spec['clean'], spec['fixed_w'], spec['fill_missing'], spec['direct_s'])
+            key = (spec['bin_len'], spec['normalise'], spec['shrink'], spec['annual'], spec['iv_wins'], spec['clean'], spec['fixed_w'], spec['fill_missing'], spec['direct_s'], spec['lag'])
             if key not in panels:
                 panels[key] = self.UDG_Panel(BLS_year_start, Year_end, key[0], key[1], key[2], ivs=ivs,
-                                             annual=key[3], iv_wins=key[4], clean=key[5], fixed_w=key[6], fill_missing=key[7], direct_s=key[8])
+                                             annual=key[3], iv_wins=key[4], clean=key[5], fixed_w=key[6], fill_missing=key[7], direct_s=key[8], lag=key[9])
             reg_df, kappas = panels[key]
             if spec['max_period']:
                 reg_df = reg_df[reg_df['period'] <= spec['max_period']]
@@ -1425,9 +1548,9 @@ class Processor:
                 y_col = f'asinh_clean_pat_{suf}'
                 # restrict to the sectors that enter the G baseline (positive non-clean offset, some clean outcome)
                 if meas not in g_sectors:
-                    if (5, False, True, False, None, 'all', False, False, False) not in panels:
-                        panels[(5, False, True, False, None, 'all', False, False, False)] = self.UDG_Panel(BLS_year_start, Year_end, 5, False, True, ivs=ivs)
-                    gb = panels[(5, False, True, False, None, 'all', False, False, False)][0]
+                    if (5, False, True, False, None, 'all', False, False, False, 1) not in panels:
+                        panels[(5, False, True, False, None, 'all', False, False, False, 1)] = self.UDG_Panel(BLS_year_start, Year_end, 5, False, True, ivs=ivs)
+                    gb = panels[(5, False, True, False, None, 'all', False, False, False, 1)][0]
                     gb = gb.dropna(subset=[f'clean_pat_{suf}', f'pat_{suf}_nc', f'net_G_{meas}_lag'])
                     gb = gb[gb[f'pat_{suf}_nc'] > 0]
                     tot = gb.groupby('BLS_Industry')[f'clean_pat_{suf}'].sum()
@@ -1448,12 +1571,15 @@ class Processor:
             if spec['mass_trend']:
                 # Unnormalised network sums scale with the weight mass of the sector; with period effects, sectors with a
                 # larger mass load more on common time trends. Control for the fixed (first-bin) mass interacted with period.
-                if 'mass_i' not in locals():
+                if 'mass_cache' not in locals():
+                    mass_cache = {}
+                if spec['direct_s'] not in mass_cache:      # mass of the weights the spec uses: direct coefficients or the Leontief inverse
                     IOm = pd.read_pickle(f'{self.Directory}/Clean Data/IO_Networks.pkl')[BLS_year_start]
-                    Sm = np.linalg.inv(np.eye(IOm.shape[0]) - IOm)
+                    Sm = IOm.copy() if spec['direct_s'] else np.linalg.inv(np.eye(IOm.shape[0]) - IOm)
                     np.fill_diagonal(Sm, 0.0)
                     mid = np.arange(self.manu_cols[0], self.manu_cols[1] + 1)
-                    mass_i = pd.Series((Sm.sum(axis=1) + Sm.sum(axis=0))[mid - 1], index=mid)
+                    mass_cache[spec['direct_s']] = pd.Series((Sm.sum(axis=1) + Sm.sum(axis=0))[mid - 1], index=mid)
+                mass_i = mass_cache[spec['direct_s']]
                 # drop the first period of the *estimation* sample (all periods would be collinear with sector effects)
                 need = list(x_cols)
                 if spec['iv'] not in (None, 'none'):
@@ -1494,7 +1620,7 @@ class Processor:
                    'kappa': kappas[(rhs, 'em' if rhs == 'E' else rm)], 'direction': spec['direction'],
                    'own_lag': spec['own_lag'], 'offset': offset,
                    'estimator': 'OLS' if sh == 'A' else 'PPML' if not iv else ('FE-Poisson (GMM)' if iv == 'none' else 'FE-Poisson IV (GMM)'),
-                   'instrument': iv or '', 'outcome_freq': 'annual' if spec['annual'] else 'bin', 'clean_def': spec['clean'],
+                   'instrument': iv or '', 'outcome_freq': 'annual' if spec['annual'] else 'bin', 'clean_def': spec['clean'], 'lag_bins': spec['lag'],
                    'mass_trend': bool(spec['mass_trend']), 'free_offset': bool(spec['free_offset']),
                    'fill_missing': bool(spec['fill_missing']), 'direct_s': bool(spec['direct_s']),
                    'max_period': spec['max_period'] if spec['max_period'] else np.nan,

@@ -29,6 +29,11 @@ import Estimators as es
 NRI = int(os.environ.get('NRI', 200))            # reshuffle draws (set NRI=20, NBOOT=19 for a quick test run)
 NBOOT = int(os.environ.get('NBOOT', 199))        # supplier bootstrap draws for the control-function IV
 KAPPA = 20.0                                     # shrinkage (pseudo-patents) toward the aggregate green share (Robustness_Lambda varies it)
+KAPPA_RULE = 'moments'                           # 'moments': Customer_IV.ctx() sets KAPPA to the method-of-moments value (kappa_moments, one
+                                                 # decimal) before anything is estimated; 'fixed': KAPPA as set above
+SHIFTS = 'd'                                     # patents behind the instrument's class shifts: 'all' = every patent of firms outside the sample
+                                                 # (Nov 18 draft); 'a'-'d' = Customer_Data.GROUPS ('d', all applicants except U.S. corporations,
+                                                 # is the baseline since Dec 1, 2026; Robustness_Shifts reports all five)
 SB = 0                                           # 1: supplier weights are also multiplied by the sector's 1990-94 green share (earlier version); 0: input share only
 LAST = 2017                                      # last outcome / filing year
 YEARS = np.arange(1976, LAST + 1)
@@ -302,8 +307,8 @@ def trailing(mat, lag_lo, lag_hi):
 
 
 def shrunk_share(Cm, Am):
-    gbar = Cm.sum(0) / np.maximum(Am.sum(0), 1e-12)
-    return (Cm + KAPPA * gbar[None, :]) / (Am + KAPPA)
+    "(C + lambda gbar) / (A + lambda); a cell without patents gets the aggregate share gbar for every lambda, including lambda = 0 (no shrinkage)."
+    return shrink(Cm, Am, KAPPA)
 
 
 def mixmat(ctx, lo, hi):
@@ -1060,9 +1065,10 @@ def joint_data(own, oth):
 
 
 def shrink(C, A, k):
-    "Shrink counts C of A toward the aggregate share (rows: units, columns: years)."
-    gbar = C.sum(0) / np.maximum(A.sum(0), 1e-12)
-    return (C + k * gbar[None, :]) / (A + k)
+    "Shrink counts C of A toward the aggregate share (rows: units, columns: years); a cell without patents gets the aggregate share (also at k = 0)."
+    gbar = np.broadcast_to(C.sum(0) / np.maximum(A.sum(0), 1e-12), np.shape(C))
+    den = A + k
+    return np.where(den > 0, (C + k * gbar) / np.where(den > 0, den, 1.0), gbar)
 
 
 def measures(Pc, Pa, Oc, Oa, h):
@@ -1086,6 +1092,30 @@ def kappa_moments(ctx, min_den=10):
     v = np.var(c[ok] / n[ok], ddof=1)
     samp = np.mean(p * (1 - p) / n[ok])
     return float(p * (1 - p) / max(v - samp, 1e-12) - 1), int(ok.sum())
+
+
+def kappa_moments_exact(ctx, min_den=10):
+    """Exact beta-binomial moment condition on the same cells as kappa_moments. With true shares theta ~ Beta(lambda p, lambda (1 - p)) and
+    c ~ Binomial(n, theta), Var(c / n) = p (1 - p) [1 + lambda / n] / (1 + lambda); averaging over cells with r = Var / (p (1 - p)) and
+    m = mean(1 / n) gives lambda = (1 - r) / (r - m). kappa_moments subtracts p (1 - p) / n as the sampling variance, which overstates it by
+    the factor (1 + lambda) / lambda and so gives a somewhat larger lambda. Reported next to it in Table A.6's note; not used for estimation."""
+    Fc, Fa = ctx['Fc'], ctx['Fa']
+    c, n = [], []
+    for y0 in range(1995, 2015, 5):
+        cols = [y for y in YEARS if y0 <= y < y0 + 5]
+        c.append(Fc[cols].sum(1).to_numpy()); n.append(Fa[cols].sum(1).to_numpy())
+    c, n = np.concatenate(c), np.concatenate(n)
+    ok = n >= min_den
+    p = c[ok].sum() / n[ok].sum()
+    r = np.var(c[ok] / n[ok], ddof=1) / (p * (1 - p))
+    m = np.mean(1 / n[ok])
+    return float((1 - r) / (r - m))
+
+
+def moment_lambda(inp):
+    "Baseline lambda: kappa_moments on the firms' own green shares (raw counts, which do not depend on lambda), one decimal."
+    mom, _ = kappa_moments(context(inp))
+    return round(mom, 1)
 
 
 def quick_firm(ctx, P, boot=False, offset_all=False):
@@ -1275,6 +1305,30 @@ def timing_job(job):
     return r
 
 
+def timing_ppml_job(job):
+    """One horizon of Figure A.1 as asked by David (Nov 24, 2026): the specification of Table 2 (firm and year effects, own predicted share,
+    link intensity x period) with the partners' window at t-h-4 ... t-h, no control for the other direction and no own-window control;
+    Poisson, Poisson reduced form, control-function Poisson IV (supplier bootstrap), OLS first stage and 2SLS (columns_firm).
+    'cs': customers' greening -> supplier (Compustat links, Table 2's suppliers); 'sc': suppliers' greening -> customer (1997 input shares).
+    At h = 1, 'cs' is Table 2."""
+    direction, h = job
+    G = _STATE['G']; ctx = G['ctx']
+    P = panel(ctx, h) if direction == 'cs' else io_panel(G, h)
+    lo, hi = years_for(h)
+    d = P['d'][P['d'].E.between(lo, hi)].reset_index(drop=True)
+    P = dict(P, d=d, ctrl=[c for c in P['ctrl'] if d[c].abs().sum() > 0])
+    C, S, _ = columns_firm(P, 'partners green share X', 'firm')
+    C = pd.DataFrame(C); S = pd.DataFrame(S).set_index('column')
+    g = lambda col, term, f='coef': float(C[(C.column == col) & (C.term == term)][f].iloc[0])
+    r = dict(direction=direction, h=h, years=f'{lo}-{hi}', N=int(S.at[1, 'N']), units=int(S.at[1, 'units']),
+             pois=g(1, 'x'), pois_se=g(1, 'x', 'se'), fs=g(2, 'z'), F=float(S.at[2, 'F']), rf=g(3, 'z'), rf_se=g(3, 'z', 'se'),
+             iv=g(4, 'x'), iv_se=g(4, 'x', 'se'), iv_p=float(S.at[4, 'p_x']), boot_draws=int(S.at[4, 'boot_draws']) if 'boot_draws' in S else np.nan,
+             lin_pp=g(5, 'x'), lin_se=g(5, 'x', 'se'), lin_F=float(S.at[5, 'F']))
+    print(f"[PPML {direction} h={h:2d}] N {r['N']} firms {r['units']} | F {r['F']:.1f} FS {r['fs']:.3f} | RF {r['rf']:.3f} ({r['rf_se']:.3f}) | "
+          f"IV {r['iv']:.3f} ({r['iv_se']:.3f}) p {r['iv_p']:.3f} | 2SLS {r['lin_pp']:.2f}", flush=True)
+    return r
+
+
 def coverage(ctx):
     """How much of a customer's purchases the recorded Compustat suppliers cover (base period): their sales to the customer / the
     customer's sales, and relative to the customer's total intermediate input share in the IO table."""
@@ -1336,15 +1390,52 @@ class Customer_IV:
         self.Root = self.Directory / 'Specifications' / 'Customer_IV'
         self.Out = self.Root / 'output'
         self.Out.mkdir(parents=True, exist_ok=True)
-        self._inp = self._ctx = self._G = None
+        self._inp = self._raw = self._ctx = self._G = None
+
+    def raw_inputs(self):
+        "Clean Data tables as written by the Cleaner (class shifts from every outside patent)."
+        if self._raw is None:
+            self._raw = load_inputs(self.Clean)
+        return self._raw
+
+    def group_counts(self):
+        "Class x year counts of the outside patents by applicant group (Customer_Data.group_class_year), cached in Specifications/Customer_IV/cache."
+        import Customer_Data as cud
+        cache = self.Root / 'cache' / 'Cust_Class_Year_Groups.pkl'
+        if not cache.exists():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            import Processor as _pr
+            PP = _pr.Processor()
+            raw = Path(os.environ.get('AHL_RAW', self.Directory / 'Raw Data'))      # the shared Raw Data folder if the clone has none
+            gcy, tot = cud.group_class_year(raw, self.Clean, self.raw_inputs()['xwalk'], PP.CPC_classes['clean'], PP.ICE_classes, LAST)
+            pd.to_pickle((gcy, tot), cache)
+        return pd.read_pickle(cache)
+
+    def shifts_cy(self, group):
+        "Cust_Class_Year with its outside rows replaced by the counts of one applicant group (on the full class x year grid; zero where none)."
+        cy = self.raw_inputs()['cy']
+        if group == 'all':
+            return cy
+        gcy, _ = self.group_counts()
+        out = cy[~cy.inx].groupby(['cpc_subclass', 'year'])[['clean', 'all']].sum()
+        chk = gcy[gcy.group == 'all'].set_index(['cpc_subclass', 'year'])[['clean', 'all']].reindex(out.index).fillna(0)
+        assert np.allclose(chk.to_numpy(), out.to_numpy(), atol=1e-6), 'group counts do not reproduce the outside patents of Cust_Class_Year'
+        g = out.reset_index()[['cpc_subclass', 'year']].merge(gcy[gcy.group == group][['cpc_subclass', 'year', 'clean', 'all']],
+                                                             on=['cpc_subclass', 'year'], how='left').fillna(0).assign(inx=False)
+        return pd.concat([cy[cy.inx], g], ignore_index=True)
 
     def inputs(self):
+        "Inputs of every estimation: the Clean Data tables, with the class shifts from the patents chosen by SHIFTS."
         if self._inp is None:
-            self._inp = load_inputs(self.Clean)
+            self._inp = dict(self.raw_inputs(), cy=self.shifts_cy(SHIFTS))
         return self._inp
 
     def ctx(self):
+        global KAPPA
         if self._ctx is None:
+            if KAPPA_RULE == 'moments':                      # baseline lambda = method-of-moments value from the firms' own shares
+                KAPPA = moment_lambda(self.inputs())
+                print(f'lambda = {KAPPA:g} (method of moments)', flush=True)
             self._ctx = context(self.inputs())
         return self._ctx
 
@@ -1374,7 +1465,7 @@ class Customer_IV:
                  matched_share_1990_1997=matched_share(self.inputs()['cs'], 1990, 1997))
         pd.DataFrame([r]).to_csv(self.Out / 'table_e1_inputs.csv', index=False)
 
-    def Robustness_Lambda(self, lambdas=(1, 5, 10, 20, 50, 100)):
+    def Robustness_Lambda(self, lambdas=(0, 0.5, 1, 5, 10, 20)):
         """
         Customer IV (Table E1 columns) for alternative shrinkage lambda, plus the method-of-moments value of lambda from the firms'
         own green shares. Lambda enters the customers' shares s_kt, the class shifts g_ct and the base-period shares.
@@ -1382,9 +1473,10 @@ class Customer_IV:
         Output: Specifications/Customer_IV/output/robust_lambda.csv
         """
         global KAPPA
+        ctx0 = self.ctx()                                     # sets the baseline lambda first
         keep = KAPPA
-        ctx0 = self.ctx()
         mom, ncell = kappa_moments(ctx0)
+        mom_exact = kappa_moments_exact(ctx0)
         print(f'method-of-moments lambda: {mom:.1f} ({ncell} firm-windows with >= 10 patents)', flush=True)
         rows = []
         try:
@@ -1398,7 +1490,7 @@ class Customer_IV:
                 C['p'] = 2 * (1 - stats.norm.cdf(np.abs(C.coef / C.se)))
                 g = lambda col, term, f: float(C[(C.column == col) & (C.term == term)][f].iloc[0])
                 akm = e1_akm(ctx, P)
-                rows.append(dict(lam=lam, mom=bool(lam == round(mom, 1) and lam not in lambdas), firm_ols=g(1, 'x', 'coef'), firm_F=S.loc[2, 'F'],
+                rows.append(dict(lam=lam, mom=bool(lam == round(mom, 1) and lam not in lambdas), baseline=bool(lam == keep), mom_exact=mom_exact, n_cells=ncell, firm_ols=g(1, 'x', 'coef'), firm_F=S.loc[2, 'F'],
                                  firm_rf=g(3, 'z', 'coef'), firm_rf_p=g(3, 'z', 'p'), firm_iv=g(4, 'x', 'coef'), firm_iv_se=g(4, 'x', 'se'),
                                  firm_lin_pp=g(5, 'x', 'coef'), firm_lin_F=akm['lin_F'],
                                  akm0_sector=akm['p_akm0'], akm0_firm=akm['p_akm0_firmclusters'],
@@ -1412,7 +1504,7 @@ class Customer_IV:
     def Robustness_Other(self):
         """
         Customer IV firm level (Table E1 columns 2-5) under other choices: base period, last outcome year, minimum link size, and
-        dropping each large customer sector in turn. Shrinkage lambda is 20 as in the baseline.
+        dropping each large customer sector in turn. Shrinkage lambda as in the baseline (KAPPA).
 
         Output: Specifications/Customer_IV/output/robust_other.csv, robust_loo.csv
         """
@@ -1449,7 +1541,8 @@ class Customer_IV:
         def run_ctx(c2, label, group):
             P = base_panel(c2, LO, HI)
             r = quick_firm(c2, P, boot=True); r.update(label=label, group=group); rows.append(r); print(r, flush=True)
-        run_ctx(with_cy(cy.groupby(['cpc_subclass', 'year'], as_index=False)[['clean', 'all']].sum().assign(inx=False)),
+        cyr = self.raw_inputs()['cy']                        # every patent, sample firms included, whatever SHIFTS is
+        run_ctx(with_cy(cyr.groupby(['cpc_subclass', 'year'], as_index=False)[['clean', 'all']].sum().assign(inx=False)),
                 'Shifts from all patents (sample firms included)', 'shifts')
         c3 = context(inp)
         Oc3, Oa3 = c3['Oc'], c3['Oa']
@@ -1472,6 +1565,46 @@ class Customer_IV:
             except Exception as ex:
                 print('LOO failed', sct, ex)
         pd.DataFrame(loo).to_csv(self.Out / 'robust_loo.csv', index=False)
+
+    def Robustness_Shifts(self):
+        """
+        Instrument with the class shifts computed from different sets of patents outside the sample (David, Nov 24, 2026): every patent of
+        firms not matched to Compustat (the Nov 18 draft), and (a) governments, non-profits and universities; (b) (a) and individual
+        inventors; (c) (b), foreign applicants only; (d) all applicants except U.S. corporations (Customer_Data.group_class_year). The
+        baseline is SHIFTS. Everything else as Table 2 (the own control uses the same shifts). The class x year counts are built once from
+        Raw Data (read only) and cached in Specifications/Customer_IV/cache, not in Clean Data.
+
+        Output: Specifications/Customer_IV/output/robust_shifts.csv
+        """
+        import Customer_Data as cud
+        _, tot = self.group_counts()
+        ctx0 = self.ctx()                                      # baseline lambda first
+        rows = []
+        for k, lab in [('all', 'Every patent of firms outside the sample')] + list(cud.GROUPS.items()):
+            c2 = ctx0 if k == SHIFTS else context(dict(self.raw_inputs(), cy=self.shifts_cy(k)))
+            assert list(c2['classes']) == list(ctx0['classes'])
+            r = quick_firm(c2, base_panel(c2, LO, HI), boot=True)
+            r.update(group=k, label=lab, baseline=bool(k == SHIFTS), **tot.set_index('group').loc[k].to_dict())
+            rows.append(r); print(r, flush=True)
+        pd.DataFrame(rows).to_csv(self.Out / 'robust_shifts.csv', index=False)
+
+    def Timing_PPML(self):
+        """
+        Figure A.1 as asked by David (Nov 24, 2026): Table 2's Poisson columns at horizons h = 0-20 for both directions, without the
+        control for the other direction (timing_ppml_job). The earlier 2SLS version with shock-level bands (Timing) is kept as a
+        background result.
+
+        Output: Specifications/Customer_IV/output/timing_ppml.csv
+        """
+        _STATE['G'] = self.G()
+        jobs = [(dr, h) for dr in ('cs', 'sc') for h in HS]
+        nw = int(os.environ.get('NW', 7))
+        if nw > 1:
+            with get_context('fork').Pool(nw) as pool:
+                rows = pool.map(timing_ppml_job, jobs, chunksize=1)
+        else:
+            rows = [timing_ppml_job(j) for j in jobs]
+        pd.DataFrame(rows).to_csv(self.Out / 'timing_ppml.csv', index=False)
 
     def Table_E3(self):
         """

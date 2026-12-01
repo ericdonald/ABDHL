@@ -227,6 +227,68 @@ def patent_tables(raw, cpc, xw, clean_codes, ice_codes, last=2017):
     return cy, dict(pt=pt, sub=cw_sub)
 
 
+GROUPS = {'a': 'Governments, non-profits and universities',
+          'b': 'Governments, non-profits, universities and individuals',
+          'c': 'Governments, non-profits, universities and individuals, foreign only',
+          'd': 'All applicants except U.S. corporations'}
+
+
+def group_class_year(raw, clean, xw, clean_codes, ice_codes, last=2017):
+    """Class x filing year green and total patents among the patents outside the crosswalk (the patents behind the instrument's class
+    shifts), by applicant group, for Customer_IV.Robustness_Shifts (David, Nov 24, 2026). A patent's applicant is its first assignee.
+      a: governments, non-profits and universities: Raw Data/patentsview_govt_univ.csv flag, or a government assignee type (6-9, 16-19)
+      b: a + individual inventors: no assignee (owned by its inventors), or an individual assignee type (4, 5, 14, 15)
+      c: b, foreign only: a foreign assignee type (3, 5, 7, 13, 15, 17); without an assignee, a first inventor outside the U.S.
+         (Inventor_Locations lists U.S.-located inventors only, as in firm_table)
+      d: all applicants except U.S. corporations: b + foreign companies (types 3, 13)
+    Patents whose first assignee has no type (0 or missing) are in no group. Green flag and subclass split as in patent_tables.
+    Reads Raw Data (applications.pkl, CPC.pkl, assignee.pkl, patentsview_govt_univ.csv; read only) and Clean Data/Inventor_Locations.pkl.
+    Writes nothing: the caller caches the result outside Clean Data (to be moved into the Cleaner).
+    Returns (class_year, totals): class_year has cpc_subclass, year, group, clean, all (group 'all' = every outside patent, which must
+    equal the outside rows of Cust_Class_Year); totals has patents and green patents per group, 1976-last."""
+    app = pd.read_pickle(raw / 'applications.pkl')[['patent_id', 'year']].drop_duplicates('patent_id')
+    app = app[app.year.between(1976, last)]
+    cpc = pd.read_pickle(raw / 'CPC.pkl')[['patent_id', 'cpc_class', 'cpc_subclass', 'cpc_group']]
+    cpc = cpc[cpc.patent_id.isin(set(app.patent_id))].copy()
+    codes, ice = set(clean_codes), set(ice_codes)
+    g = cpc.cpc_group.astype(str)
+    cpc['cl'] = (cpc.cpc_class.isin(codes) | cpc.cpc_subclass.isin(codes) | g.isin(codes) | g.str[:5].isin(codes)
+                 | g.str[:6].isin(codes))
+    cpc['ice'] = g.isin(ice)
+    fl = cpc.groupby('patent_id')[['cl', 'ice']].max()
+    clean_f = (fl.cl.astype(int) - fl.ice.astype(int)).clip(lower=0).rename('clean')
+    sub = cpc.loc[~cpc.cpc_subclass.astype(str).str.startswith('Y'), ['patent_id', 'cpc_subclass']].drop_duplicates()
+    del cpc, g, fl
+    sub['f'] = 1 / sub.groupby('patent_id').cpc_subclass.transform('count')
+    sub = sub.join(clean_f, on='patent_id').merge(app, on='patent_id')
+    sub = sub[~sub.patent_id.isin(set(xw.patent_id))].copy()
+    sub['c'] = sub.f * sub.clean
+    # applicant groups, one row per outside patent
+    pid = pd.Index(sub.patent_id.unique())
+    asg = pd.read_pickle(raw / 'assignee.pkl')[['patent_id', 'assignee_sequence', 'assignee_type']]
+    asg = asg[asg.patent_id.isin(pid)]
+    first = asg.sort_values('assignee_sequence').drop_duplicates('patent_id').set_index('patent_id').assignee_type
+    del asg
+    has = pid.isin(first.index)
+    typ = first.reindex(pid).to_numpy()
+    gu = pd.read_csv(raw / 'patentsview_govt_univ.csv', dtype={'patent_id': str}, usecols=['patent_id', 'univ_or_gov_nonprofit'])
+    gnu = pid.isin(set(gu.patent_id[gu.univ_or_gov_nonprofit == 1])) | np.isin(typ, [6, 7, 8, 9, 16, 17, 18, 19])
+    IL = pd.read_pickle(clean / 'Inventor_Locations.pkl')[['patent_id', 'inventor_sequence']]
+    first_us = set(IL.loc[IL.inventor_sequence == 0, 'patent_id'])
+    del IL
+    indiv = ~has | np.isin(typ, [4, 5, 14, 15])
+    foreign = np.isin(typ, [3, 5, 7, 13, 15, 17]) | (~has & ~pid.isin(first_us))
+    fcorp = np.isin(typ, [3, 13]) & ~gnu
+    G = pd.DataFrame({'a': gnu, 'b': gnu | indiv, 'c': (gnu | indiv) & foreign, 'd': gnu | indiv | fcorp}, index=pid)
+    out, tot = [], []
+    for k in ['all'] + list(G.columns):
+        s = sub if k == 'all' else sub[sub.patent_id.isin(G.index[G[k]])]
+        out.append(s.groupby(['cpc_subclass', 'year']).agg(clean=('c', 'sum'), all=('f', 'sum')).reset_index().assign(group=k))
+        pt = s.drop_duplicates('patent_id')
+        tot.append(dict(group=k, patents=len(pt), green=int(pt.clean.sum()), green_1990_2017=int(pt[pt.year >= 1990].clean.sum())))
+    return pd.concat(out, ignore_index=True), pd.DataFrame(tot)
+
+
 def firm_table(raw, clean, xw, pt):
     """One row per Compustat gvkey: country of incorporation (fic), first reported NAICS (fiscal years up to 2022 and any year), and
     the share of the firm's crosswalk patents filed 1993-2017 whose first inventor is U.S.-based (inventors in Inventor_Locations are
