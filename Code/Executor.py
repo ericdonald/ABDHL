@@ -47,6 +47,8 @@ P.Firm_Entry()                                  # firms' first clean patents (In
 # Customer IV (Sections 1-2 and Tables E1-E3 of Specifications/Customer_IV/draft_customer_iv_section.tex).
 # Needs Clean Data/Cust_*.pkl (written by the Cleaner). Table_E1 and Table_E3 take minutes; Timing about 15 minutes with NW=7 workers.
 # NRI / NBOOT set the number of reshuffle and bootstrap draws (defaults 200 / 199, as reported); NRI=20 NBOOT=19 NW=1 for a quick test.
+# On macOS, run with OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1: otherwise the forked workers (NW > 1) can hang
+# at 0% CPU, because the math libraries' threads do not survive the fork.
 
 # ----------------------------------------------------------------
 
@@ -59,6 +61,7 @@ if (P.Directory / 'Clean Data' / 'Cust_Segments.pkl').exists():
     CI.Robustness_Lambda()   # appendix: shrinkage parameter (Robust_Lambda.tex); the baseline lambda is the moment value (KAPPA_RULE)
     CI.Robustness_Other()    # appendix: other choices, GMM, leave-one-sector-out (Robust_Other.tex)
     CI.Robustness_Shifts()   # appendix: class shifts from governments / non-profits / universities / individuals / foreign applicants (Robust_Shifts.tex); needs AHL_RAW or Raw Data/ on first run
+    CI.Robustness_Clean()    # exploratory: Table 2 under other green-patent definitions (Specifications/Customer_IV/exploratory/Robust_Clean.tex); needs AHL_RAW or Raw Data/ on first run
     CT = ctb.Customer_Tables(P)
     CT.Tables()         # tables, macros and Figure E1 for the draft
     CT.Check_Reproduction()   # compare with the reference run of the draft's authors (Specifications/Customer_IV/reference)

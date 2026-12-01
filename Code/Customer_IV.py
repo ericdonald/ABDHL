@@ -1588,6 +1588,53 @@ class Customer_IV:
             rows.append(r); print(r, flush=True)
         pd.DataFrame(rows).to_csv(self.Out / 'robust_shifts.csv', index=False)
 
+    def Robustness_Clean(self):
+        """
+        Table 2 under alternative definitions of green patents (Lint and David, Dec 1, 2026; Customer_Data.CLEAN_VARIANTS): Y02P only; the
+        current codes plus Y02B and Y02W; the current codes minus Y02E 20 (combustion technologies, treated like the excluded engine-efficiency
+        groups); both changes. The definition changes the outcome, the customers' shares, the class shifts and the own control together;
+        lambda stays at the baseline value and the class shifts use the baseline set of patents (SHIFTS). The flags are built once from Raw
+        Data (read only) and cached in Specifications/Customer_IV/cache. The variant 'base' must reproduce Table 2's inputs exactly.
+
+        Output: Specifications/Customer_IV/output/robust_clean.csv
+        """
+        import Customer_Data as cud
+        cache = self.Root / 'cache' / f'Clean_Variants_{SHIFTS}.pkl'
+        if not cache.exists():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            import Processor as _pr
+            PP = _pr.Processor()
+            raw = Path(os.environ.get('AHL_RAW', self.Directory / 'Raw Data'))
+            V = cud.clean_variants(raw, self.Clean, self.raw_inputs()['xwalk'], PP.CPC_classes['clean'], PP.ICE_classes, SHIFTS, last=LAST)
+            pd.to_pickle(V, cache)
+        V = pd.read_pickle(cache)
+        inp = self.inputs(); self.ctx()
+        pt0 = inp['pat']['pt'].set_index('patent_id').clean
+        ptb = V['base']['pt'].set_index('patent_id').clean
+        assert ptb.index.equals(pt0.index) or set(ptb.index) == set(pt0.index), 'crosswalk patents differ'
+        assert (ptb.reindex(pt0.index) == pt0).all(), 'base variant does not reproduce the green flags of Cust_Patents'
+        key = ['cpc_subclass', 'year', 'inx']
+        cy0 = inp['cy'].groupby(key)[['clean', 'all']].sum()
+        cyb = V['base']['cy'].groupby(key)[['clean', 'all']].sum()
+        both = cy0.join(cyb, how='outer', rsuffix='_b').fillna(0)
+        assert np.allclose(both[['clean', 'all']].to_numpy(), both[['clean_b', 'all_b']].to_numpy(), atol=1e-6), 'base variant does not reproduce the class counts'
+        rows = []
+        for k, v in V.items():
+            c2 = context(dict(inp, pat=dict(inp['pat'], pt=v['pt']), cy=v['cy']))
+            P = base_panel(c2, LO, HI)
+            C, S, _ = columns_firm(P, 'customers green share X', 'supplier')
+            C = pd.DataFrame(C); S = pd.DataFrame(S).set_index('column')
+            C['p'] = 2 * (1 - stats.norm.cdf(np.abs(C.coef / C.se)))
+            g = lambda col, term, f='coef': float(C[(C.column == col) & (C.term == term)][f].iloc[0])
+            akm = e1_akm(c2, P)
+            mom, _ = kappa_moments(c2)
+            r = dict(variant=k, label=v['label'], green_patents=v['green_patents'], green_crosswalk=v['green_crosswalk'],
+                     N=int(S.at[1, 'N']), units=int(S.at[1, 'units']), sample_green=float(S.at[1, 'mean_dep'] * S.at[1, 'N']),
+                     pois=g(1, 'x'), pois_p=g(1, 'x', 'p'), rf=g(3, 'z'), rf_p=g(3, 'z', 'p'), iv=g(4, 'x'), iv_se=g(4, 'x', 'se'),
+                     iv_p=float(S.at[4, 'p_x']), F=float(S.at[2, 'F']), lin_pp=g(5, 'x'), akm0=akm['p_akm0'], lambda_moments=round(mom, 1))
+            rows.append(r); print(r, flush=True)
+        pd.DataFrame(rows).to_csv(self.Out / 'robust_clean.csv', index=False)
+
     def Timing_PPML(self):
         """
         Figure A.1 as asked by David (Nov 24, 2026): Table 2's Poisson columns at horizons h = 0-20 for both directions, without the

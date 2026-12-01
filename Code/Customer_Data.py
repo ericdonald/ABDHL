@@ -264,7 +264,18 @@ def group_class_year(raw, clean, xw, clean_codes, ice_codes, last=2017):
     sub = sub[~sub.patent_id.isin(set(xw.patent_id))].copy()
     sub['c'] = sub.f * sub.clean
     # applicant groups, one row per outside patent
-    pid = pd.Index(sub.patent_id.unique())
+    G = applicant_groups(raw, clean, pd.Index(sub.patent_id.unique()))
+    out, tot = [], []
+    for k in ['all'] + list(G.columns):
+        s = sub if k == 'all' else sub[sub.patent_id.isin(G.index[G[k]])]
+        out.append(s.groupby(['cpc_subclass', 'year']).agg(clean=('c', 'sum'), all=('f', 'sum')).reset_index().assign(group=k))
+        pt = s.drop_duplicates('patent_id')
+        tot.append(dict(group=k, patents=len(pt), green=int(pt.clean.sum()), green_1990_2017=int(pt[pt.year >= 1990].clean.sum())))
+    return pd.concat(out, ignore_index=True), pd.DataFrame(tot)
+
+
+def applicant_groups(raw, clean, pid):
+    "Applicant groups a-d (see group_class_year) of the patents pid: DataFrame of booleans indexed by patent_id."
     asg = pd.read_pickle(raw / 'assignee.pkl')[['patent_id', 'assignee_sequence', 'assignee_type']]
     asg = asg[asg.patent_id.isin(pid)]
     first = asg.sort_values('assignee_sequence').drop_duplicates('patent_id').set_index('patent_id').assignee_type
@@ -279,14 +290,57 @@ def group_class_year(raw, clean, xw, clean_codes, ice_codes, last=2017):
     indiv = ~has | np.isin(typ, [4, 5, 14, 15])
     foreign = np.isin(typ, [3, 5, 7, 13, 15, 17]) | (~has & ~pid.isin(first_us))
     fcorp = np.isin(typ, [3, 13]) & ~gnu
-    G = pd.DataFrame({'a': gnu, 'b': gnu | indiv, 'c': (gnu | indiv) & foreign, 'd': gnu | indiv | fcorp}, index=pid)
-    out, tot = [], []
-    for k in ['all'] + list(G.columns):
-        s = sub if k == 'all' else sub[sub.patent_id.isin(G.index[G[k]])]
-        out.append(s.groupby(['cpc_subclass', 'year']).agg(clean=('c', 'sum'), all=('f', 'sum')).reset_index().assign(group=k))
-        pt = s.drop_duplicates('patent_id')
-        tot.append(dict(group=k, patents=len(pt), green=int(pt.clean.sum()), green_1990_2017=int(pt[pt.year >= 1990].clean.sum())))
-    return pd.concat(out, ignore_index=True), pd.DataFrame(tot)
+    return pd.DataFrame({'a': gnu, 'b': gnu | indiv, 'c': (gnu | indiv) & foreign, 'd': gnu | indiv | fcorp}, index=pid)
+
+
+CLEAN_VARIANTS = {
+    'base': dict(label='Current: Y02E, Y02P, Y02T, B60L (engine-efficiency groups excluded)', add=(), only=None, drop=()),
+    'y02p': dict(label='Y02P only', add=(), only=('Y02P',), drop=()),
+    'broad': dict(label='Current plus Y02B (buildings) and Y02W (waste)', add=('Y02B', 'Y02W'), only=None, drop=()),
+    'nofossil': dict(label='Current minus Y02E 20 (combustion technologies)', add=(), only=None, drop=('Y02E20/',)),
+    'broad_nofossil': dict(label='Current plus Y02B and Y02W, minus Y02E 20', add=('Y02B', 'Y02W'), only=None, drop=('Y02E20/',)),
+}
+
+
+def clean_variants(raw, clean, xw, clean_codes, ice_codes, shifts_group='d', variants=CLEAN_VARIANTS, last=2017):
+    """Green flags of every patent filed 1976-last under alternative clean definitions (Lint and David, Dec 1, 2026), and, for each, the
+    two tables the customer IV reads: the crosswalk patents' flags (Cust_Patents['pt'] layout) and the class x year x in-crosswalk counts
+    (Cust_Class_Year layout) with the outside rows restricted to applicant group shifts_group (see group_class_year; 'all' keeps them all).
+    A variant takes the current clean codes plus 'add', or only the codes in 'only', and treats the groups in 'drop' like the
+    internal-combustion groups: a patent with any of them is not green (as patent_tables does for ice_codes). Same rules as patent_tables
+    otherwise; the variant 'base' must reproduce Cust_Patents and Cust_Class_Year. Reads Raw Data (read only); writes nothing.
+    Returns {variant: dict(pt=..., cy=..., green_patents=..., green_crosswalk=...)}."""
+    app = pd.read_pickle(raw / 'applications.pkl')[['patent_id', 'year']].drop_duplicates('patent_id')
+    app = app[app.year.between(1976, last)]
+    cpc = pd.read_pickle(raw / 'CPC.pkl')[['patent_id', 'cpc_class', 'cpc_subclass', 'cpc_group']]
+    cpc = cpc[cpc.patent_id.isin(set(app.patent_id))].copy()
+    g = cpc.cpc_group.astype(str)
+    ice = g.isin(set(ice_codes))
+    sub = cpc.loc[~cpc.cpc_subclass.astype(str).str.startswith('Y'), ['patent_id', 'cpc_subclass']].drop_duplicates()
+    sub['f'] = 1 / sub.groupby('patent_id').cpc_subclass.transform('count')
+    sub = sub.merge(app, on='patent_id')
+    ids = set(xw.patent_id)
+    sub['inx'] = sub.patent_id.isin(ids)
+    if shifts_group != 'all':
+        G = applicant_groups(raw, clean, pd.Index(sub.loc[~sub.inx, 'patent_id'].unique()))
+        keep_out = set(G.index[G[shifts_group]])
+    out = {}
+    for name, v in variants.items():
+        codes = set(v['only']) if v['only'] else set(clean_codes) | set(v['add'])
+        cl = (cpc.cpc_class.isin(codes) | cpc.cpc_subclass.isin(codes) | g.isin(codes) | g.str[:5].isin(codes) | g.str[:6].isin(codes))
+        bad = ice | (g.str.startswith(tuple(v['drop'])) if v['drop'] else False)
+        fl = pd.DataFrame({'patent_id': cpc.patent_id, 'cl': cl, 'bad': bad}).groupby('patent_id')[['cl', 'bad']].max()
+        flag = (fl.cl.astype(int) - fl.bad.astype(int)).clip(lower=0).rename('clean')
+        pt = pd.DataFrame({'clean': flag}).join(app.set_index('patent_id'), how='inner').reset_index()
+        pt = pt[pt.patent_id.isin(ids)]
+        s = sub.join(flag, on='patent_id')
+        s['c'] = s.f * s.clean
+        if shifts_group != 'all':
+            s = s[s.inx | s.patent_id.isin(keep_out)]
+        cy = s.groupby(['cpc_subclass', 'year', 'inx']).agg(clean=('c', 'sum'), all=('f', 'sum')).reset_index()
+        out[name] = dict(pt=pt, cy=cy, green_patents=int(flag.sum()), green_crosswalk=int(pt.clean.sum()), label=v['label'])
+        print(f'  {name}: {int(flag.sum()):,} green patents 1976-{last}, {int(pt.clean.sum()):,} of them in the crosswalk', flush=True)
+    return out
 
 
 def firm_table(raw, clean, xw, pt):
