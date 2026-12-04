@@ -735,6 +735,7 @@ class Processor:
         alt_dir.mkdir(parents=True, exist_ok=True)
         out_dir = self.Directory / 'Specifications' / 'Batches' / 'io_change'
         out_dir.mkdir(parents=True, exist_ok=True)
+        reg_dfs[('base', 2)].to_csv(out_dir / 'io_change_panel.csv', index=False)   # Figure 1's sample (read by Summary_Main)
         rows = []
 
         def fit(df, x, y, w, fe):
@@ -803,6 +804,97 @@ class Processor:
         mac += [f'\\newcommand{{\\ioN}}{{{rows[0]["N"]}}}', f'\\newcommand{{\\ioSectors}}{{{rows[0]["sectors"]}}}']
         (self.Directory / 'Results' / 'Tables' / 'IO_Change_macros.tex').write_text('\n'.join(mac) + '\n')
         print(pd.DataFrame(rows).round(3).to_string())
+
+
+    def Summary_Main(self, BLS_year_start, Year_end, path):
+        """""
+        Summary statistics for the main exhibits (David, Dec 3, 2026): for Figure 1, Table 1 (direct and Leontief weights, and the placebo
+        regressors) and Table 2, the mean, standard deviation, 25th and 75th percentiles and number of observations of the dependent variable
+        and the variables of interest, unweighted, each on the estimation sample of its exhibit. For the regressors whose coefficients are
+        reported per within-standard-deviation, also that standard deviation (unit and period means removed), which must equal the one the
+        regressions use. Reads Specifications/Batches/io_change/io_change_panel.csv (written by IO_Change), the registry (Batch 0), the
+        sector panels (UDG_Panel) and the customer-IV panel (Customer_IV.base_panel at the baseline lambda and class shifts).
+
+        Output: Results/Tables/Summary_Main.tex; Specifications/Batches/summary/summary_main.csv
+        """""
+        import Customer_IV as civ
+        rows = []
+
+        def add(panel, label, v, within=np.nan, dec=3):
+            v = pd.Series(v, dtype=float)
+            assert v.notna().all(), label
+            rows.append(dict(panel=panel, variable=label, mean=v.mean(), sd=v.std(ddof=1), p25=v.quantile(.25), p75=v.quantile(.75),
+                             N=len(v), within_sd=within, dec=dec))
+
+        # Figure 1: sector x window, direct weights (left panel) and Leontief inverse (right panel)
+        io = pd.read_csv(self.Directory / 'Specifications' / 'Batches' / 'io_change' / 'io_change_panel.csv')
+        A = 'Figure 1 (sector $\\times$ window, 2012--17 and 2017--22)'
+        add(A, 'Change in input shares, direct weights', io.TV_distance_reduced)
+        add(A, 'Reduction in log emissions intensity', io.dlog_CO2e_inten)
+        add(A, 'Change in input shares, Leontief inverse', io.TV_distance_LI)
+        add(A, 'Reduction in log emissions intensity, Leontief', io.dlog_CO2e_inten_LI)
+        sl = pd.read_csv(self.Directory / 'Specifications' / 'Batches' / 'io_change' / 'io_change_slopes.csv')
+        assert int(sl[sl.variant == 'wls_sqrt'].N.iloc[0]) == len(io), 'Figure 1 sample'
+
+        # Table 1: sector x five-year bin; the sample rules of UDG_Run / UDG_Fit
+        reg = pd.read_csv(self.Directory / 'Specifications' / 'registry.csv').set_index('spec_id')
+        def sample(df, xs, y='clean_pat_count', off='pat_count_nc'):
+            d = df.dropna(subset=[y, off] + xs)
+            d = d[d[off] > 0]
+            return d[d.groupby('BLS_Industry')[y].transform('sum') > 0]
+        def within(d, col):
+            x = d[[col]].astype(float)
+            for _ in range(200):
+                for g_ in ('BLS_Industry', 'period'):
+                    x = x - x.groupby(d[g_]).transform('mean')
+            return float(x[col].std(ddof=0))
+        B = 'Table 1 (sector $\\times$ five-year bin, 1998--2022)'
+        ds, _ = self.UDG_Panel(BLS_year_start, Year_end, 5, direct_s=True)
+        dl, _ = self.UDG_Panel(BLS_year_start, Year_end, 5)
+        G, Pl = ['up_G_pat_lag', 'down_G_pat_lag'], ['up_P_pat_lag', 'down_P_pat_lag']
+        s, s_l, s_p = sample(ds, G), sample(dl, G), sample(ds, Pl)
+        for d_, sid in [(s, 'b0_pat_dsud'), (s_l, 'b0_pat_updown'), (s_p, 'b0_pat_dsplcud')]:
+            assert len(d_) == int(reg.loc[sid, 'N']), (sid, len(d_), reg.loc[sid, 'N'])
+        add(B, 'Clean patents', s.clean_pat_count, dec=1)
+        add(B, 'Clean share of patents', s.clean_pat_count / s.pat_count)
+        for d_, cols, lab, sid in [(s, G, 'clean share, direct weights', 'b0_pat_dsud'), (s_l, G, 'clean share, Leontief inverse', 'b0_pat_updown'),
+                                   (s_p, Pl, 'dirty share (placebo), direct weights', 'b0_pat_dsplcud')]:
+            for c_, who, k in zip(cols, ["Suppliers'", "Customers'"], ['up', 'down']):
+                w = within(d_, c_)
+                assert abs(w - reg.loc[sid, f'sd_{k}']) < 1e-6 * max(1, w), (sid, c_, w, reg.loc[sid, f'sd_{k}'])
+                add(B, f'{who} {lab}', d_[c_], w)
+
+        # Table 2: supplier x year, the sample of columns_firm at the baseline lambda and class shifts
+        C_ = 'Table 2 (supplier $\\times$ year, 1995--2017)'
+        CI = civ.Customer_IV(self)
+        ctx = CI.ctx()
+        P = civ.base_panel(ctx, civ.LO, civ.HI)
+        d = civ.trim(P['d'][list(dict.fromkeys(['clean', 'noncl', 'x', 'z', 'gvkey', 'E', 'sector', 'main_cust'] + P['ctrl']))].dropna(), 'E')
+        e1 = pd.read_csv(CI.Out / 'table_e1_stats.csv').set_index('column')
+        assert len(d) == int(e1.at[1, 'N']), ('Table 2 sample', len(d), e1.at[1, 'N'])
+        sd = civ.within_sd(d, ['x', 'z'])
+        add(C_, 'Green patents', d.clean, dec=2)
+        add(C_, 'Green share of patents', d.clean / (d.clean + d.noncl))
+        add(C_, "Customers' green share, $X$", d.x, sd['x'])
+        add(C_, 'Instrument, $Z$', d.z, sd['z'])
+
+        out = pd.DataFrame(rows)
+        od = self.Directory / 'Specifications' / 'Batches' / 'summary'
+        od.mkdir(parents=True, exist_ok=True)
+        out.drop(columns='dec').to_csv(od / 'summary_main.csv', index=False)
+        f = lambda v, k: '' if pd.isna(v) else (f'{v:,.{k}f}').replace('-', '$-$')
+        L = [r'\begin{tabular}{lcccccc}', r'\toprule',
+             r' & Mean & Std.\ dev. & 25th pct. & 75th pct. & Obs. & Within std.\ dev. \\', r'\midrule']
+        for k, (pn, g) in enumerate(out.groupby('panel', sort=False)):
+            if k:
+                L.append(r'\addlinespace')
+            L.append(r'\multicolumn{7}{l}{\textit{' + pn + r'}} \\')
+            for _, r in g.iterrows():
+                L.append(f"\\quad {r.variable} & {f(r['mean'], r.dec)} & {f(r.sd, r.dec)} & {f(r.p25, r.dec)} & {f(r.p75, r.dec)} & {int(r.N):,} & {f(r.within_sd, r.dec)} \\\\")
+        L += [r'\bottomrule', r'\end{tabular}']
+        Path(path).write_text('% Generated by Processor.Summary_Main. Do not edit by hand.\n' + '\n'.join(L) + '\n')
+        print(out.round(4).to_string())
+        return out
 
 
     def CPC_Codes_Table(self):

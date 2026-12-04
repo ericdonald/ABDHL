@@ -236,6 +236,8 @@ P.UDG_Run('batch11_lags', make_lag_specs(), BLS_year_start, Year_end)
 P.UpDown_Lags(P.Directory / 'Results' / 'Tables' / 'Reduced_Form_Lags.tex')
 # Appendix: emissions intensity and clean patenting on partners' emissions intensity and clean share (two windows, no sector effects)
 P.Emissions_Table(P.Directory / 'Results' / 'Tables' / 'Emissions_Network.tex', BLS_year_start, Year_end)
+# Summary statistics of the main exhibits (Figure 1, Table 1, Table 2), each on its estimation sample; needs IO_Change, Batch 0 and the customer IV above
+P.Summary_Main(BLS_year_start, Year_end, P.Directory / 'Results' / 'Tables' / 'Summary_Main.tex')
 
 
 # Batch 5: asinh(clean patents) on network asinh(clean patents)
