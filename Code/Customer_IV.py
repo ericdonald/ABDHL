@@ -908,9 +908,23 @@ def e1_akm(ctx, P):
     clus = np.array([ctx['allsec'].get(int(c), -int(c)) for c in P['custs']])
     a_f = akm_general(dl, cl, links, shocks, tfe='t')
     a_s = akm_general(dl, cl, links, shocks, tfe='t', clus=clus)
+    # CPC classes as the shocks (David, Dec 3, 2026): Z = sum_c E_fc g_ct with E = links x customers' 1990-94 class mixes and g_ct the class
+    # shifts; shocks are recentred within year and clustered by subclass across years, or by three-character class
+    cm = mixmat(ctx, LO, HI).reindex(P['custs'])
+    assert np.allclose(cm.sum(1).to_numpy(), 1.0)
+    E = P['W'] @ cm.to_numpy()
+    g = ctx['gprev'].reindex(index=cm.columns)
+    links_c = {t: (P['sup'], E) for t in P['ty']}
+    shocks_c = {t: g[t].to_numpy() for t in P['ty']}
+    for j, t_ in enumerate(P['ty']):                       # exposure x class shifts reproduces the instrument, year by year
+        assert np.allclose(E @ shocks_c[t_], P['W'] @ P['Zk'][:, j], atol=1e-12), ('class exposure', t_)
+    a_c = akm_general(dl, cl, links_c, shocks_c, tfe='t')
+    a_c3 = akm_general(dl, cl, links_c, shocks_c, tfe='t', clus=np.array([str(c)[:3] for c in cm.columns]))
     return dict(check='shocks clustered by customer sector', base=f'{LO}-{HI}',
                 N=len(dl), lin_pp=a_s['lin_pp'], lin_F=a_s['lin_F'], p_akm0_firmclusters=a_f['p_akm0'],
-                eff_firm_clusters=a_f['eff_clusters'], p_akm=a_s['p_akm'], p_akm0=a_s['p_akm0'], eff_clusters=a_s['eff_clusters'])
+                eff_firm_clusters=a_f['eff_clusters'], p_akm=a_s['p_akm'], p_akm0=a_s['p_akm0'], eff_clusters=a_s['eff_clusters'],
+                p_akm0_class=a_c['p_akm0'], p_akm_class=a_c['p_akm'], eff_class=a_c['eff_clusters'],
+                p_akm0_class3=a_c3['p_akm0'], p_akm_class3=a_c3['p_akm'], eff_class3=a_c3['eff_clusters'])
 
 
 

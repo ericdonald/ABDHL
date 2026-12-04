@@ -962,46 +962,42 @@ class Processor:
 
     def UpDown_Table(self, path):
         """""
-        Reduced form for the main text (Table 1): upstream and downstream network coefficients (clean patent counts, share G, PPML with
-        the offset of non-clean patents, period effects, standard errors clustered by sector). Columns (1)-(3) without sector effects,
-        (4)-(6) with: direct input-output coefficients, Leontief inverse, direct coefficients with the sums of the sector's upstream and
-        downstream weights as controls. Coefficients are log points per within-standard-deviation of the regressor (sector and period
-        means removed, in every column). Reads the registry (Batch 0).
+        Reduced form for the main text (Table 1; David, Dec 2, 2026): upstream and downstream network coefficients (clean patent counts,
+        share G, PPML with the offset of non-clean patents, sector and period effects, standard errors clustered by sector) with direct
+        input-output coefficients (1), the Leontief inverse (2), direct coefficients with the sums of the sector's upstream and downstream
+        weights as controls (3), and the placebo (4): partners' dirty instead of clean share, direct coefficients. Coefficients are log
+        points per within-standard-deviation of the regressor. Reads the registry (Batch 0).
 
         Output: Results/Tables/Reduced_Form_UpDown.tex, Reduced_Form_macros.tex
         """""
         reg = pd.read_csv(self.Directory / 'Specifications' / 'registry.csv').set_index('spec_id')
-        cols = [('b0_pat_dsudnofe', 'Direct', 'No', 'No'), ('b0_pat_updownnofe', 'Leontief', 'No', 'No'), ('b0_pat_dswsumudnofe', 'Direct', 'Yes', 'No'),
-                ('b0_pat_dsud', 'Direct', 'No', 'Yes'), ('b0_pat_updown', 'Leontief', 'No', 'Yes'), ('b0_pat_dswsumud', 'Direct', 'Yes', 'Yes')]
+        cols = [('b0_pat_dsud', 'Direct', 'No', 'Clean'), ('b0_pat_updown', 'Leontief', 'No', 'Clean'),
+                ('b0_pat_dswsumud', 'Direct', 'Yes', 'Clean'), ('b0_pat_dsplcud', 'Direct', 'No', 'Dirty')]
         cell = lambda i, k, f: reg.loc[i, f'{f}_{k}'] * (reg.loc[i, f'sd_{k}'] if f in ('coef', 'se') else 1.0)   # log points per within-SD of the regressor
         ids = [c[0] for c in cols]
         for i, c in zip(ids, cols):                                   # the columns are what their labels say
             r = reg.loc[i]
-            assert bool(r.direct_s) == (c[1] == 'Direct') and (r.controls == 'W_w') == (c[2] == 'Yes') and ('sector' in str(r.fe)) == (c[3] == 'Yes'), i
-            assert 'period' in str(r.fe) and int(r.lag_bins) == 1 and r.direction == 'updown', i
-        L = [r'\begin{tabular}{lcccccc}', r'\toprule',
-             r' & \multicolumn{3}{c}{Without sector effects} & \multicolumn{3}{c}{With sector effects} \\',
-             r'\cmidrule(lr){2-4}\cmidrule(lr){5-7}',
-             r' & (1) & (2) & (3) & (4) & (5) & (6) \\', r'\midrule']
+            assert bool(r.direct_s) == (c[1] == 'Direct') and (r.controls == 'W_w') == (c[2] == 'Yes') and (r.rhs == 'P') == (c[3] == 'Dirty'), i
+            assert 'sector' in str(r.fe) and 'period' in str(r.fe) and int(r.lag_bins) == 1 and r.direction == 'updown', i
+        L = [r'\begin{tabular}{lcccc}', r'\toprule', r' & (1) & (2) & (3) & (4) \\', r'\midrule']
         for k, lab in [('up', 'Upstream (suppliers)'), ('down', 'Downstream (customers)')]:
             L.append(lab + ' & ' + ' & '.join(f"{cell(i, k, 'coef'):.3f}{gpf.get_stars(cell(i, k, 'p'))}" for i in ids) + r' \\')
             L.append(' & ' + ' & '.join(f"({cell(i, k, 'se'):.3f})" for i in ids) + r' \\')
         L += [r'\midrule',
+              'Partners\' share of patents & ' + ' & '.join(c[3] for c in cols) + r' \\',
               'Input--output weights & ' + ' & '.join(c[1] for c in cols) + r' \\',
               'Control: sum of weights & ' + ' & '.join(c[2] for c in cols) + r' \\',
-              'Sector effects & ' + ' & '.join(c[3] for c in cols) + r' \\',
-              'Period effects & ' + ' & '.join('Yes' for c in cols) + r' \\',
               'Observations & ' + ' & '.join(f"{int(reg.loc[i, 'N']):,}" for i in ids) + r' \\',
               'Sectors & ' + ' & '.join(f"{int(reg.loc[i, 'n_sectors'])}" for i in ids) + r' \\', r'\bottomrule', r'\end{tabular}']
         Path(path).write_text('\n'.join(L) + '\n')
         mac = {}
-        # BinsL/BinsD/BinsW/BinsF/AnnL/AnnD keep the names (and specifications) the Nov 18 text uses; the others are the new columns
+        # BinsL/BinsD/BinsW/BinsF/AnnL/AnnD keep the names (and specifications) the Nov 18 text uses; the others are the newer columns
         for i, nm in [('b0_pat_updown', 'BinsL'), ('b0_pat_dsud', 'BinsD'), ('b0_pat_wsumud', 'BinsW'), ('b0_pat_fixwud', 'BinsF'),
-                      ('b0_pat_annualud', 'AnnL'), ('b10_pat_annualdsud', 'AnnD'), ('b0_pat_dswsumud', 'BinsDW'),
+                      ('b0_pat_annualud', 'AnnL'), ('b10_pat_annualdsud', 'AnnD'), ('b0_pat_dswsumud', 'BinsDW'), ('b0_pat_dsplcud', 'BinsDPlc'),
                       ('b0_pat_dsudnofe', 'NoFED'), ('b0_pat_updownnofe', 'NoFEL'), ('b0_pat_dswsumudnofe', 'NoFEDW'), ('b0_pat_dsfixwud', 'BinsDF')]:
             for k, kk in [('up', 'Up'), ('down', 'Down')]:
                 mac[f'rf{nm}{kk}'] = f"{cell(i, k, 'coef'):.3f}"; mac[f'rf{nm}{kk}P'] = f"{cell(i, k, 'p'):.3f}"
-        fe = ids[3:]                                                  # ranges over the columns with sector effects, for the text
+        fe = ids[:3]                                                  # ranges over the clean-share columns (1)-(3), for the text
         for k, kk in [('up', 'Up'), ('down', 'Down')]:
             v = [cell(i, k, 'coef') for i in fe]
             mac[f'rfFE{kk}Min'], mac[f'rfFE{kk}Max'] = f'{min(v):.3f}', f'{max(v):.3f}'
@@ -1012,23 +1008,23 @@ class Processor:
     def UpDown_Robust(self, path):
         """""
         Appendix table (Table A.4): upstream and downstream coefficients (clean patent counts, share G, PPML, sector and period effects)
-        when one feature of the direct-coefficient specification (Table 1, column 4) is changed at a time. Reads the registry (Batches 0, 10).
+        when one feature of the direct-coefficient specification (Table 1, column 1) is changed at a time; the placebo is column 4 of
+        Table 1. Reads the registry (Batches 0, 10).
 
         Output: Results/Tables/Reduced_Form_Robust.tex
         """""
         reg = pd.read_csv(self.Directory / 'Specifications' / 'registry.csv').set_index('spec_id')
-        rows = [('Direct weights [Table 1, column 4]', 'b0_pat_dsud'),
-                ('Leontief weights [Table 1, column 5]', 'b0_pat_updown'),
-                ('Control: sum of weights [Table 1, column 6]', 'b0_pat_dswsumud'),
+        rows = [('Direct weights [Table 1, column 1]', 'b0_pat_dsud'),
+                ('Leontief weights [Table 1, column 2]', 'b0_pat_updown'),
+                ('Control: sum of weights [Table 1, column 3]', 'b0_pat_dswsumud'),
                 ('Fixed first-bin weights', 'b0_pat_dsfixwud'),
                 ('Normalized weights', 'b0_pat_dsnormud'), ('No shrinkage of shares', 'b0_pat_dsnoshrud'),
                 ('Offset: all patents', 'b0_pat_dsoffallud'), ('Network-mass $\\times$ period controls', 'b0_pat_dsmtrendud'),
                 ('Partners without patents at the aggregate share', 'b0_pat_dsm1ud'), ('Outcome bins up to 2017', 'b0_pat_dsm2ud'),
-                ('Annual outcomes', 'b10_pat_annualdsud'),
-                ('Placebo: dirty share of partners', 'b0_pat_dsplcud')]
+                ('Annual outcomes', 'b10_pat_annualdsud')]
         for lab, i in rows:                                           # every row but the Leontief one keeps direct weights and sector effects
             r = reg.loc[i]
-            assert bool(r.direct_s) == ('Leontief' not in lab) and 'sector' in str(r.fe) and r.direction == 'updown', i
+            assert bool(r.direct_s) == ('Leontief' not in lab) and 'sector' in str(r.fe) and r.direction == 'updown' and r.rhs == 'G', i
         L = [r'\begin{tabular}{lccc}', r'\toprule', r' & Upstream & Downstream & Observations \\', r'\midrule']
         for lab, i in rows:
             r = reg.loc[i]
